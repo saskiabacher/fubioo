@@ -137,6 +137,7 @@ for (cropped_file in cropped_files) {
         
   }}
 
-## next step the pre-processed raster stack will we segmented in qgis with the tool i.sgegment.
+## next step the pre-processed raster stack will be segmented in qgis with the tool i.sgegment.
+## segements will be used for training data collection 
 
 
