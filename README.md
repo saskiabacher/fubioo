@@ -75,9 +75,9 @@ Each segment is described by 69 predictors (manuscript Table 5):
 
 | Group | Metrics | Count |
 | :--- | :--- | :---: |
-| **Geometry** | `Area`, `Perimeter`, Polsby–Popper `Compactness` | 3 |
+| **Geometry** | `Area`, `Perimeter`, `Compactness` | 3 |
 | **Spectral (R, G, B, I, NDVI)** | `mean`, `sd`, `min`, `max`, `median`, `p20`, `p80`, `cov`, `mad`, `skewness`, `kurtosis` (11 × 5 bands) | 55 |
-| **Height (Z)** | Same 11 summary statistics computed on the 0.2 m CHM (`Z`) | 11 |
+| **Height (Z)** | `mean`, `sd`, `min`, `max`, `median`, `p20`, `p80`, `cov`, `mad`, `skewness`, `kurtosis` | 11 |
 | **Total** | | **69** |
 
 ---
