@@ -21,7 +21,7 @@ In accordance with the manuscript's **Code Availability** statement, this reposi
 
 ---
 
-## Workflow Architecture
+## Workflow 
 
 ![Workflow separating semi-natural woody vegetation from orchard rows](docs/figures/fig1_workflow.jpg)
 
@@ -69,7 +69,7 @@ Across 42 orchards (500 m buffers) in four German fruit-growing regions, the wor
 
 ---
 
-## Feature Set (69 Segment Predictors)
+## Feature Set 
 
 Each segment is described by 69 predictors (manuscript Table 5):
 
