@@ -1,120 +1,140 @@
-# final random forest classification 
-# lennart.eichfuss, saskia.bacher
+# ==============================================================================
+# Step 03: Random Forest Training, Prediction & Classified GeoTIFF Export
+# ==============================================================================
+# Authors: Lennart Eichfuss, Saskia Bacher (Julius Kühn Institute)
+#
+# Trains a 1000-tree Random Forest classifier on the 69 segment features
+# (Altes Land: 3 classes — Permanent crops, Trees, Shrub/Hedge), predicts
+# classes for all segmented objects, and maps predictions back onto the
+# segment label rasters as LZW-compressed GeoTIFFs.
+# ==============================================================================
 
+source("config.R")
 
-setwd("~/")
-
-# --- 0. Setup ---
 library(terra)
 library(randomForest)
 library(dplyr)
 library(stringr)
+library(RColorBrewer)
 
-# input data 
+dir.create(DIR_CLASSIFIED, recursive = TRUE, showWarnings = FALSE)
 
-# input from script metric claculation from training data segments
-training_features_file <- "Fubioo/north/north_training.rds"
-# input from script metric claculation for segments 
-segment_features_file  <- "Fubioo/north/segment_features_from_raster_seg.rds"
-# original segment rasters from qgis
-seg_raster_dir <-  "Fubioo/north/segmen/seg0.1_all" 
-seg_raster_pattern <- "*.tif$"      
-# output dir 
-output_classified_dir <- "Fubioo/north/classified_2026"
-dir.create(output_classified_dir, showWarnings = FALSE, recursive = TRUE)
+training_features_file <- paste0(FILE_TRAINING_FEATURES_BASE, ".rds")
+segment_features_file  <- paste0(FILE_SEGMENT_FEATURES_BASE, ".rds")
 
-# --- 1. load Data ---
+if (!file.exists(training_features_file)) stop("Missing training features file: ", training_features_file)
+if (!file.exists(segment_features_file)) stop("Missing segment features file: ", segment_features_file)
+
+# --- 1. Load Data -------------------------------------------------------------
 training_data <- readRDS(training_features_file)
 segment_data  <- readRDS(segment_features_file)
 
-# --- 2. prepare Training Data ---
+# --- 2. Prepare Training Data -------------------------------------------------
 response_var <- "Class"
-predictor_vars <- intersect(setdiff(names(training_data), c("PolygonID", "Class", "SourceID", "SegmentID")), names(segment_data))
+predictor_vars <- intersect(
+  setdiff(names(training_data), c("PolygonID", "Class", "SourceID", "SegmentID")),
+  names(segment_data)
+)
+
+if (length(predictor_vars) == 0L) {
+  stop("No common predictor columns found between training and segment tables.")
+}
+if (length(predictor_vars) != 69L) {
+  warning("Expected 69 predictor features, found ", length(predictor_vars), ".")
+}
+cat("Using", length(predictor_vars), "predictor features.\n")
 
 training_data_rf <- na.omit(training_data[, c(response_var, predictor_vars), drop = FALSE])
 training_data_rf[[response_var]] <- factor(training_data_rf[[response_var]])
 class_levels <- levels(training_data_rf[[response_var]])
 
-# --- 3. train Balanced Random Forest Model ---
-set.seed(42)
+cat("\nTraining class distribution:\n")
+print(table(training_data_rf[[response_var]]))
+
+# --- 3. Train Random Forest Model (ntree = 1000) ------------------------------
+set.seed(RF_SEED)
 rf_formula <- as.formula(paste(response_var, "~", paste(predictor_vars, collapse = " + ")))
 
-# check class distribution and apply 'sampsize' to prevent majority class bias
-class_counts <- table(training_data_rf[[response_var]])
-min_class_size <- min(class_counts)
-cat("\nBalancing classes to", min_class_size, "samples each to prevent bias.\n")
-
 rf_model <- randomForest::randomForest(
-  formula = rf_formula,
-  data = training_data_rf,
-  ntree = 1000,
+  formula    = rf_formula,
+  data       = training_data_rf,
+  ntree      = RF_NTREE,
   importance = TRUE,
-  na.action = na.omit
+  na.action  = na.omit
 )
 print(rf_model)
 
-# --- 4. prepare Segment Data & Predict ---
-cat("Preparing segment data and handling NA/NaN/Inf values...\n")
+# Save trained model and variable importance for reproducibility
+saveRDS(rf_model, file.path(DIR_CLASSIFIED, "rf_model.rds"))
+imp_df <- as.data.frame(randomForest::importance(rf_model))
+imp_df$Feature <- rownames(imp_df)
+write.csv(imp_df, file.path(DIR_CLASSIFIED, "variable_importance.csv"), row.names = FALSE)
+
+# --- 4. Clean & Impute Segment Predictors, then Predict -----------------------
+cat("\nPreparing segment data and handling NA/NaN/Inf values...\n")
 segment_data_predict <- segment_data[, c("SegmentID", predictor_vars), drop = FALSE]
 
-# 4.1. convert any Inf, -Inf, or NaN to standard NA
 for (col in predictor_vars) {
-  # find infinite or NaN values
   bad_rows <- is.infinite(segment_data_predict[[col]]) | is.nan(segment_data_predict[[col]])
-  
-  # replace them with NA so the imputation loop catches them
   if (any(bad_rows, na.rm = TRUE)) {
     segment_data_predict[[col]][bad_rows] <- NA
   }
 }
 
-# 4.2. impute all NAs with Training Medians safely
 for (col in predictor_vars) {
   if (any(is.na(segment_data_predict[[col]]))) {
-    
-    # get median from training data, explicitly ignoring any Infs there too
-    train_median <- median(training_data_rf[[col]][!is.infinite(training_data_rf[[col]])], na.rm = TRUE)
-    
-    # strict fallback: If the training column was somehow entirely NA, use 0 to prevent a crash
-    if (is.na(train_median)) train_median <- 0 
-    
+    train_vals   <- training_data_rf[[col]][!is.infinite(training_data_rf[[col]])]
+    train_median <- median(train_vals, na.rm = TRUE)
+    if (is.na(train_median)) train_median <- 0
     segment_data_predict[[col]][is.na(segment_data_predict[[col]])] <- train_median
   }
 }
 
-# 4.3. final safety check
-if (any(sapply(segment_data_predict[, predictor_vars], function(x) any(is.na(x) | is.infinite(x))))) {
-  stop("CRITICAL: Predictor data still contains NA/NaN/Inf after rigorous cleaning.")
+if (any(sapply(segment_data_predict[, predictor_vars, drop = FALSE], function(x) any(is.na(x) | is.infinite(x))))) {
+  stop("CRITICAL: Predictor data still contains NA/NaN/Inf after cleaning.")
 }
 
 cat("Predicting classes...\n")
 predicted_classes <- predict(rf_model, newdata = segment_data_predict[, predictor_vars, drop = FALSE])
-segment_data$Predicted_Class <- predicted_classes
+segment_data$Predicted_Class     <- predicted_classes
 segment_data$Predicted_Class_Num <- as.numeric(factor(segment_data$Predicted_Class, levels = class_levels))
 
-# --- 5. transfer Classification back to Raster ---
-all_seg_rasters <- list.files(seg_raster_dir, pattern = seg_raster_pattern, recursive = TRUE, full.names = TRUE)
+# --- 5. Transfer Predictions Back to Classified GeoTIFFs ----------------------
+all_seg_rasters <- list.files(DIR_SEGMENTS, pattern = "\\.tif$", recursive = TRUE, full.names = TRUE)
 num_classes <- length(class_levels)
-class_color_table <- data.frame(value = 1:num_classes, color = RColorBrewer::brewer.pal(min(num_classes, 9), "Set1")[1:num_classes])
+palette_colors <- RColorBrewer::brewer.pal(max(3L, min(num_classes, 9L)), "Set1")[seq_len(num_classes)]
+class_color_table <- data.frame(value = seq_len(num_classes), color = palette_colors)
 
 unique_source_ids <- unique(segment_data$SourceID[!is.na(segment_data$SourceID)])
 
 for (id in unique_source_ids) {
   matched_seg_rasters <- all_seg_rasters[stringr::str_detect(basename(all_seg_rasters), stringr::fixed(id))]
-  if (length(matched_seg_rasters) == 0) next
-  
+  if (length(matched_seg_rasters) == 0L) {
+    warning("No segment raster found for SourceID '", id, "'. Skipping.")
+    next
+  }
+
   segment_label_raster <- terra::rast(matched_seg_rasters[1])
-  
-  tile_specific_reclass_data <- segment_data %>%
-    filter(SourceID == id, !is.na(SegmentID), !is.na(Predicted_Class_Num)) %>%
-    select(SegmentID, Predicted_Class_Num) %>%
-    distinct() 
-  
-  classified_raster <- terra::classify(segment_label_raster, rcl = as.matrix(tile_specific_reclass_data), others = NA)
+
+  tile_reclass <- segment_data %>%
+    dplyr::filter(SourceID == id, !is.na(SegmentID), !is.na(Predicted_Class_Num)) %>%
+    dplyr::select(SegmentID, Predicted_Class_Num) %>%
+    dplyr::distinct()
+
+  classified_raster <- terra::classify(segment_label_raster, rcl = as.matrix(tile_reclass), others = NA)
   classified_raster_layer <- as.factor(classified_raster)
-  levels(classified_raster_layer) <- data.frame(ID = 1:num_classes, ClassName = class_levels)
+  levels(classified_raster_layer) <- data.frame(ID = seq_len(num_classes), ClassName = class_levels)
   terra::coltab(classified_raster_layer) <- class_color_table
-  
-  output_raster_filename <- file.path(output_classified_dir, paste0("classified_raster_", id, ".tif"))
-  terra::writeRaster(classified_raster_layer, filename = output_raster_filename, overwrite = TRUE, datatype = "INT1U", gdal=c("COMPRESS=LZW", "TILED=YES"))
+
+  out_tif <- file.path(DIR_CLASSIFIED, paste0("classified_raster_", id, ".tif"))
+  terra::writeRaster(
+    classified_raster_layer,
+    filename  = out_tif,
+    overwrite = TRUE,
+    datatype  = "INT1U",
+    gdal      = c("COMPRESS=LZW", "TILED=YES")
+  )
+  cat("Wrote classified raster:", out_tif, "\n")
 }
+
+cat("\nClassification complete.\n")

@@ -1,143 +1,123 @@
-# lidar + dop data pre-processing and fusion 
-# lennart eichfuss, saskia bacher 
+# ==============================================================================
+# Step 00: Airborne Laser Scanning (ALS) & RGBI TrueDOP Pre-processing & Fusion
+# ==============================================================================
+# Authors: Lennart Eichfuss, Saskia Bacher (Julius Kühn Institute)
+#
+# Workflow:
+#   1. Load pre-classified ALS (.laz), assign EPSG:25832 BEFORE filtering
+#      vegetation/ground classes, normalize heights (kNN-IDW), rasterize to
+#      0.2 m CHM, mask heights < 0.5 m, and fill small gaps with a 3x3 focal
+#      mean.
+#   2. Mosaic RGBI TrueDOP tiles, clip to each buffer polygon, and compute NDVI.
+#   3. Pair each buffer's RGBI and CHM rasters by buffer stem, resample RGBI
+#      to the CHM grid, stack to 6 standardized bands (R, G, B, I, NDVI, Z),
+#      and mask out missing CHM or NDVI < 0 pixels.
+#
+# Next step after running this script:
+#   Segment the output stacks in QGIS 3.38.3 using GRASS i.segment
+#   (see docs/workflow_qgis_segmentation.md).
+# ==============================================================================
 
-# libraries
-library(rgl)
-library(raster)
+source("config.R")
+source(file.path("R", "utils.R"))
+
 library(lidR)
 library(sf)
 library(terra)
 
-# --- calculate canopy height model raster and clip to buffer zones
-# read las files 
-inpath_las <- "Fubioo/north/data"
-files_las <- list.files(inpath_las, "*.laz$", recursive = T, full.names = T)
-files_las
-las <- readLAS(files_las, select ="ianrcp")
+# Ensure output directories exist
+dir.create(DIR_CHM, recursive = TRUE, showWarnings = FALSE)
+dir.create(DIR_RGBI_CLIP, recursive = TRUE, showWarnings = FALSE)
+dir.create(DIR_STACK, recursive = TRUE, showWarnings = FALSE)
 
-# select point with pre classification as low medium high vegetation
-veg <- filter_poi(las, Classification == 2|Classification == 3|Classification == 4|Classification == 5)
+# Validate required inputs
+files_las <- list.files(DIR_LAS, pattern = "\\.laz$", recursive = TRUE, full.names = TRUE)
+if (length(files_las) == 0L) stop("No .laz files found in: ", DIR_LAS)
 
-# define lidar files
-lidR::st_crs(las) <- 25832
+buf_files <- list.files(DIR_BUFFERS, pattern = "\\.shp$", full.names = TRUE)
+if (length(buf_files) == 0L) stop("No buffer shapefiles found in: ", DIR_BUFFERS)
 
-# fill data later with:
-fill.na <- function(x, i=5) { if (is.na(x)[i]) { return(mean(x, na.rm = TRUE)) } else { return(x[i]) }}
-w <- matrix(1, 3, 3)
+rgbi_files <- list.files(DIR_RGBI, pattern = "\\.tif$", full.names = TRUE)
+if (length(rgbi_files) == 0L) stop("No RGBI .tif files found in: ", DIR_RGBI)
 
-# read area of interest
-inpath_buf <- "Fubioo/north/buffer"
-# output dir
-output_dir <- "Fubioo/north/chm"
+# --- 1. Canopy Height Model (CHM) from ALS ------------------------------------
+cat("Reading", length(files_las), "LAZ files...\n")
+las <- readLAS(files_las, select = "ianrcp")
+lidR::st_crs(las) <- CRS_EPSG
 
-# get a list of all buffer area files
-buf_files <- list.files(inpath_buf, pattern = "\\.shp$", full.names = TRUE)
+# Select ground and vegetation classes (Altes Land: 2, 3, 4, 5)
+veg <- filter_poi(las, Classification %in% VEG_CLASSES)
 
-# loop through each buffer area and crop the ALS data
-# calculate canopy height
-for (buffer in buf_files) {
-  # Read buffer
-  buf <- vect(buffer)
+focal_window <- matrix(1, nrow = 3L, ncol = 3L)
+
+for (buffer_path in buf_files) {
+  buffer_stem <- tools::file_path_sans_ext(basename(buffer_path))
+  cat("Computing CHM for buffer:", buffer_stem, "\n")
+
+  buf <- terra::vect(buffer_path)
   las_roi <- clip_roi(veg, sf::st_as_sf(buf))
-  # calculate canopy height model
+
   lasnorm <- normalize_height(las_roi, knnidw(), na.rm = TRUE)
-  chm1 <- rasterize_canopy(lasnorm, res = 0.2, algorithm = p2r())
+  chm_raw <- rasterize_canopy(lasnorm, res = CHM_RES, algorithm = p2r())
 
-  # remove points below 0.5m 
-  chm1[chm1 < 0.5 ] <- NA
-  
-  # fill canopy height model gaps and clip to buffer
-  filled <- terra::focal(chm1, w, fun = fill.na)
-  # crop again as after fill the raster might be bigger than the buffer
-  y <- crop(filled, ext(buf))
-  filled_crop <- mask(y, buf)
-  
-  # generate the output filename (include CHM filename for uniqueness)
-  output_filename <- paste0(tools::file_path_sans_ext(basename(buffer)), 
-                            "_chm0.5_fil_clip") 
-  output_path <- file.path(output_dir, output_filename)
-  
-  # write the stacked raster to the output directory
-  writeRaster(filled_crop, paste0(filename = output_path, ".tif"), overwrite = TRUE)
+  # Exclude residual vegetation below minimum height threshold (0.5 m)
+  chm_raw[chm_raw < MIN_HEIGHT_M] <- NA
+
+  # Fill small canopy gaps and re-crop/mask to exact buffer boundary
+  chm_filled <- terra::focal(chm_raw, focal_window, fun = fill_chm_na)
+  chm_crop <- terra::mask(terra::crop(chm_filled, terra::ext(buf)), buf)
+  names(chm_crop) <- "Z"
+
+  out_chm <- file.path(DIR_CHM, paste0(buffer_stem, "_chm0.5_fil_clip.tif"))
+  terra::writeRaster(chm_crop, out_chm, overwrite = TRUE)
 }
 
-# --- clip rgbi true dops to buffer areas and calculate ndvi
-# define path
-inpath_rgbi <- "Fubioo/north/rgbi"
-inpath_buf <- "Fubioo/north/buffer"
-output_dir <- "Fubioo/north/rgbi_clip"
+# --- 2. Clip RGBI TrueDOPs & Calculate NDVI -----------------------------------
+cat("Mosaicking", length(rgbi_files), "RGBI tiles...\n")
+rgbi_mosaic <- terra::mosaic(terra::sprc(lapply(rgbi_files, terra::rast)))
 
-# get a list of all image files
-rgbi_files <- list.files(inpath_rgbi, pattern = "\\.tif$", full.names = TRUE)
+for (buffer_path in buf_files) {
+  buffer_stem <- tools::file_path_sans_ext(basename(buffer_path))
+  cat("Clipping RGBI + computing NDVI for buffer:", buffer_stem, "\n")
 
-# get a list of all buffer files
-buf_files <- list.files(inpath_buf, pattern = "\\.shp$", full.names = TRUE)
+  buf <- terra::vect(buffer_path)
+  rgbi_clip <- terra::mask(terra::crop(rgbi_mosaic, terra::ext(buf)), buf)
 
-# read all rgbi files
-ab <- sprc(lapply(rgbi_files, rast))
-rgbi <- mosaic(ab)
-#crs(rgbi) <- "epsg:25832"
+  names(rgbi_clip) <- c("R", "G", "B", "I")
+  rgbi_clip$NDVI <- (rgbi_clip$I - rgbi_clip$R) / (rgbi_clip$I + rgbi_clip$R)
 
-# Loop through each rgbi image file and crop it
-for (buffer in buf_files) {
-  # read buffer and clip
-  buf <- vect(buffer)
-  y <- crop(rgbi, ext(buf))
-  rgbi_clip <- mask(y, buf)
-
-  # calculate NDVI
-  names(rgbi_clip) <- c("Red", "Green", "Blue", "NIR")
-  rgbi_clip$NDVI <- (rgbi_clip$NIR - rgbi_clip$Red) / (rgbi_clip$NIR + rgbi_clip$Red)
-  
-  # generate the output filename (include CHM filename for uniqueness)
-  output_filename <- paste0(tools::file_path_sans_ext(basename(buffer)), 
-                            "_rgbi") 
-  output_path <- file.path(output_dir, output_filename)
-  
-  # write the stacked raster to the output directory
-  writeRaster(rgbi_clip, paste0(filename = output_path, ".tif"), overwrite = TRUE)
+  out_rgbi <- file.path(DIR_RGBI_CLIP, paste0(buffer_stem, "_rgbi.tif"))
+  terra::writeRaster(rgbi_clip, out_rgbi, overwrite = TRUE)
 }
 
-# --- stack chm and rgbi + ndvi and delete areas with low ndvi and no lidar data 
-# define the directories
-cropped_dir <- "Fubioo/north/rgbi_clip"
-chm_dir <- "Fubioo/north/chm"
-output_dir <- "Fubioo/north/stack"
+# --- 3. Pair RGBI & CHM by Buffer, Stack, and Mask Non-Vegetation -------------
+cropped_files <- list.files(DIR_RGBI_CLIP, pattern = "_rgbi\\.tif$", full.names = TRUE)
+chm_files     <- list.files(DIR_CHM, pattern = "_chm0\\.5_fil_clip\\.tif$", full.names = TRUE)
 
-# get a list of all cropped rgbi image files
-cropped_files <- list.files(cropped_dir, pattern = "\\.tif$", full.names = TRUE)
-
-# get a list of all CHM files
-chm_files <- list.files(chm_dir, pattern = "\\.tif$", full.names = TRUE)
-
-# loop through each cropped image file
 for (cropped_file in cropped_files) {
-  # read the cropped image
-  cropped_img <- rast(cropped_file)
-  for (chm_file in chm_files) {
-    # read the CHM raster
-    chm_raster <- rast(chm_file)
-    
-    # resample the RGBI image to match the CHM's extent and resolution
-    cropped_img_resampled <- resample(cropped_img, chm_raster, method = "cubic") 
-    stacked_raster <- c(cropped_img_resampled, chm_raster) 
+  buffer_stem <- sub("_rgbi\\.tif$", "", basename(cropped_file))
+  expected_chm <- file.path(DIR_CHM, paste0(buffer_stem, "_chm0.5_fil_clip.tif"))
 
-    # filter areas where no chm data is available
-    stacked_raster[is.na(stacked_raster$Z)] <- NA
+  if (!file.exists(expected_chm)) {
+    warning("No matching CHM file found for buffer '", buffer_stem, "': ", expected_chm, ". Skipping.")
+    next
+  }
 
-    # filter areas with NDVI below 0
-    stacked_raster[stacked_raster$NDVI < 0 ] <- NA
-    
-    # generate the output filename (include CHM filename for uniqueness)
-    output_filename <- paste0(tools::file_path_sans_ext(basename(cropped_file)),"_na_ndvi0_", basename(chm_file)) 
-    output_path <- file.path(output_dir, output_filename)
-    
-    # write the stacked raster to the output directory
-    writeRaster(stacked_raster, paste0(filename = output_path, ".tif"), overwrite = TRUE)
-        
-  }}
+  cat("Stacking and masking buffer:", buffer_stem, "\n")
+  rgbi_img   <- terra::rast(cropped_file)
+  chm_raster <- terra::rast(expected_chm)
 
-## next step the pre-processed raster stack will be segmented in qgis with the tool i.sgegment.
-## segements will be used for training data collection 
+  rgbi_resampled <- terra::resample(rgbi_img, chm_raster, method = "cubic")
+  stacked_raster <- c(rgbi_resampled, chm_raster)
+  stacked_raster <- standardize_stack_bands(stacked_raster, EXPECTED_BANDS)
 
+  # Mask out pixels without CHM height or with NDVI < 0
+  stacked_raster[is.na(stacked_raster$Z)] <- NA
+  stacked_raster[stacked_raster$NDVI < NDVI_THRESHOLD] <- NA
 
+  out_stack <- file.path(DIR_STACK, paste0(buffer_stem, "_stack_ndvi0_chm0.5.tif"))
+  terra::writeRaster(stacked_raster, out_stack, overwrite = TRUE)
+}
+
+cat("\nPre-processing complete.\n")
+cat("Next step: Segment stacks in QGIS 3.38.3 using GRASS i.segment (see docs/workflow_qgis_segmentation.md).\n")
