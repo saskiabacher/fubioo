@@ -23,18 +23,9 @@ In accordance with the manuscript's **Code Availability** statement, this reposi
 
 ## Workflow Architecture
 
-```mermaid
-flowchart LR
-    A["ALS Point Clouds (.laz)<br/>Leaf-off, pre-classified"] --> B["00_preprocess_als_dop.R<br/>Normalize (kNN-IDW), 0.2 m CHM,<br/>height >= 0.5 m, 3x3 gap-fill"]
-    C["TrueDOPs (.tif, RGBI)<br/>20 cm resolution"] --> B
-    B --> D["00_preprocess_als_dop.R<br/>NDVI >= 0 mask & 6-band stack<br/>(R, G, B, I, NDVI, Z)"]
-    D --> E["QGIS 3.38.3 + GRASS i.segment<br/>Region-growing segmentation<br/>+ Training polygon sampling"]
-    E --> F["01_extract_training_features.R<br/>69 features for labeled segments"]
-    E --> G["02_extract_segment_features.R<br/>69 features for all segments"]
-    F --> H["03_train_predict_rf.R<br/>Random Forest (1000 trees)<br/>+ Classified 20 cm GeoTIFFs"]
-    G --> H
-    H --> I["Post-processing & Validation<br/>MMU >= 1 m² (visualization)<br/>Olofsson/Stehman area-adjusted accuracy"]
-```
+![Workflow separating semi-natural woody vegetation from orchard rows](docs/figures/fig1_workflow.jpg)
+
+*Figure 1. Workflow separating semi-natural woody vegetation from orchard rows (from Bacher et al., 2026).*
 
 ---
 
@@ -56,6 +47,8 @@ fubioo/
 │   ├── 02_extract_segment_features.R      # 69-feature extraction for segmented rasters
 │   └── 03_train_predict_rf.R              # Random Forest training, prediction & GeoTIFF export
 ├── docs/
+│   ├── figures/
+│   │   └── fig1_workflow.jpg              # Manuscript Figure 1 (workflow diagram)
 │   └── workflow_qgis_segmentation.md      # QGIS i.segment, annotation & regional adaptation guide
 └── data/
     └── README.md                          # Expected directory layout & open-data portal links
