@@ -1,0 +1,33 @@
+# R artifacts
+.Rhistory
+.RData
+.Ruserdata
+.Rproj.user/
+*.Rproj
+renv/library/
+
+# Data directory (keep documentation only)
+data/*
+!data/README.md
+
+# Geospatial & large intermediate/output files
+*.laz
+*.las
+*.tif
+*.tiff
+*.shp
+*.shx
+*.dbf
+*.prj
+*.cpg
+*.qpj
+*.gpkg
+*.rds
+*.qgz
+*.qgs
+
+# OS & editor temporary files
+.DS_Store
+Thumbs.db
+*.swp
+*~

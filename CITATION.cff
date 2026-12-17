@@ -1,0 +1,43 @@
+cff-version: 1.2.0
+title: "Automated extraction of woody vegetation surrounding orchards from LiDAR and multispectral images — Altes Land Example Workflow"
+message: "If you use this code or workflow, please cite the associated research article and software repository."
+type: software
+authors:
+  - family-names: Bacher
+    given-names: Saskia
+    email: saskia.bacher@julius-kuehn.de
+    affiliation: "Institute for Strategies and Technology Assessment, Julius Kühn Institute - Federal Research Centre for Cultivated Plants"
+  - family-names: Eichfuss
+    given-names: Lennart
+    affiliation: "Institute for Strategies and Technology Assessment, Julius Kühn Institute - Federal Research Centre for Cultivated Plants"
+  - family-names: Golla
+    given-names: Burkhard
+    affiliation: "Institute for Strategies and Technology Assessment, Julius Kühn Institute - Federal Research Centre for Cultivated Plants"
+repository-code: "https://github.com/saskiabacher/fubioo"
+url: "https://wissen.julius-kuehn.de/FUBIOO/"
+license: MIT
+keywords:
+  - airborne laser scanning
+  - LiDAR
+  - orchards
+  - woody vegetation
+  - object-based image analysis
+  - random forest
+  - functional biodiversity
+  - FUBIOO
+preferred-citation:
+  type: article
+  title: "Automated extraction of woody vegetation surrounding orchards from LiDAR and multispectral images"
+  authors:
+    - family-names: Bacher
+      given-names: Saskia
+      email: saskia.bacher@julius-kuehn.de
+      affiliation: "Institute for Strategies and Technology Assessment, Julius Kühn Institute - Federal Research Centre for Cultivated Plants"
+    - family-names: Eichfuss
+      given-names: Lennart
+      affiliation: "Institute for Strategies and Technology Assessment, Julius Kühn Institute - Federal Research Centre for Cultivated Plants"
+    - family-names: Golla
+      given-names: Burkhard
+      affiliation: "Institute for Strategies and Technology Assessment, Julius Kühn Institute - Federal Research Centre for Cultivated Plants"
+  year: 2026
+  notes: "Manuscript in preparation / submitted; update journal and DOI upon publication."
